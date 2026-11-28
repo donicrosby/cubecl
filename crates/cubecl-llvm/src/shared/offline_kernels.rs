@@ -556,6 +556,41 @@ pub(crate) fn cube_meeting_kernel() -> impl CubeKernel {
     )
 }
 
+/// A unit stores to global memory and to shared memory, then waits on a bounded count of each
+/// before reading its plane neighbour's shared slot back: the wait is the only order between the
+/// stores and the read.
+#[cube(launch)]
+fn lds_wait(
+    stored: &mut [u32],
+    out: &mut [u32],
+    #[comptime] vm_cnt: u32,
+    #[comptime] lgkm_cnt: u32,
+) {
+    let mut handed = Shared::<[u32]>::new_slice(64usize);
+    let unit = UNIT_POS as usize;
+    stored[unit] = UNIT_POS;
+    handed[unit] = UNIT_POS;
+    sync_lds_wait(comptime![vm_cnt], comptime![lgkm_cnt]);
+    out[unit] = handed[63 - unit];
+}
+
+pub(crate) fn lds_wait_kernel(vm_cnt: u32, lgkm_cnt: u32) -> impl CubeKernel {
+    let settings = KernelSettings::new(
+        *CubeDim::new_1d(64),
+        ExecutionMode::Unchecked,
+        AddressType::U32,
+    );
+    lds_wait::LdsWait::new(
+        settings,
+        device_properties(32),
+        Arc::new(TargetProperties::default()),
+        BufferCompilationArg { inplace: None },
+        BufferCompilationArg { inplace: None },
+        vm_cnt,
+        lgkm_cnt,
+    )
+}
+
 /// Plain stores into a peer's `data`, a fence of `order` at `sync`, then a flag store: a hand-off
 /// with no barrier.
 #[cube(launch)]
