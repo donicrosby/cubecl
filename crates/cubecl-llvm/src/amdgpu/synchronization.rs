@@ -9,6 +9,8 @@ const WAVE_BARRIER: &str = "llvm.amdgcn.wave.barrier";
 
 const SCHED_BARRIER: &str = "llvm.amdgcn.sched.barrier";
 
+const S_WAITCNT: &str = "llvm.amdgcn.s.waitcnt";
+
 /// The scheduling barrier with mask `0`: the backend's schedulers move no instruction across it.
 pub fn lower_schedule_barrier(scope: &Scope) {
     let nothing_crosses = i32_const_op(scope.ctx_mut(), 0);
@@ -94,4 +96,27 @@ pub fn lower_sync_system(scope: &Scope) {
     fence_at(scope, SyncScopeAttr::System, AtomicOrderingAttr::AcqRel);
     barrier(scope, S_BARRIER);
     fence_at(scope, SyncScopeAttr::System, AtomicOrderingAttr::AcqRel);
+}
+
+/// The gfx11 `S_WAITCNT` immediate, packed as the encoder reads it: `expcnt[2:0]` at shift 0,
+/// `lgkmcnt[9:4]` at shift 4, `vmcnt[15:10]` at shift 10. Each counter is six bits and clamps at
+/// its maximum, which is the whole of the class. `vscnt` is a separate instruction on gfx11 and
+/// has no field here.
+fn encode_waitcnt(vm_cnt: u32, lgkm_cnt: u32) -> i32 {
+    let expcnt = 0u32;
+    let lgkmcnt = lgkm_cnt & 0x3f;
+    let vmcnt = vm_cnt & 0x3f;
+    (expcnt | (lgkmcnt << 4) | (vmcnt << 10)) as i32
+}
+
+/// A per-unit wait that bounds this unit's outstanding VM and LGKM operation counts to the given
+/// slack values, with no workgroup rendezvous. A zero count drains that counter; a non-zero count
+/// lets that many operations stay in flight.
+pub fn lower_lds_wait(scope: &Scope, vm_cnt: u32, lgkm_cnt: u32) {
+    let void_ty = VoidType::get(scope.ctx_mut()).into();
+    let immediate = i32_const_op(scope.ctx_mut(), encode_waitcnt(vm_cnt, lgkm_cnt));
+    scope.register(&immediate);
+    let immediate = immediate.get_result(scope.ctx());
+    let op = call_op(scope.ctx_mut(), S_WAITCNT, void_ty, vec![immediate]);
+    scope.register(&op);
 }

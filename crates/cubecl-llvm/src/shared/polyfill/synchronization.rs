@@ -2,8 +2,8 @@
 
 use crate::prelude::*;
 use cubecl_core::ir::dialect::synchronization::{
-    FenceOp, MemoryOrder, ScheduleBarrierOp, SyncAsyncProxyOp, SyncOp, SyncPlaneStorageOp,
-    SyncScope,
+    FenceOp, LdsWaitOp, MemoryOrder, ScheduleBarrierOp, SyncAsyncProxyOp, SyncOp,
+    SyncPlaneStorageOp, SyncScope,
 };
 
 /// Only AMDGPU's scheduler takes a fence in the IR; elsewhere the barrier is nothing.
@@ -107,6 +107,26 @@ impl LowerOp for FenceOp {
         let sync_scope = ctx.target().sync_scope(self.scope(ctx).0);
         let fence = llvm::FenceOp::new(scope.ctx_mut(), ordering, sync_scope);
         scope.register(&fence);
+        vec![]
+    }
+}
+
+/// The LDS wait is AMDGPU's `s_waitcnt`; every other target erases it. The `lds_count_wait`
+/// feature is set only where this lowering is a real wait, so the op is never emitted where it
+/// would be erased.
+#[op_interface_impl]
+impl LowerOp for LdsWaitOp {
+    fn lower(&self, scope: &Scope) -> Vec<Value> {
+        match scope.ctx().target() {
+            #[cfg(feature = "amdgpu")]
+            LlvmTarget::AmdGpu => {
+                // The attribute borrows must end before the lowering mutates the context.
+                let vm_cnt = self.vm_count(scope.ctx()).0 as u32;
+                let lgkm_cnt = self.lgkm_count(scope.ctx()).0 as u32;
+                crate::amdgpu::synchronization::lower_lds_wait(scope, vm_cnt, lgkm_cnt);
+            }
+            _ => {}
+        }
         vec![]
     }
 }

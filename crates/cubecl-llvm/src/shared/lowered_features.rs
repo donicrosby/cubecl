@@ -12,7 +12,7 @@
 //! narrow.
 
 #[cfg(feature = "amdgpu")]
-use cubecl_core::ir::amd::AmdMatrixCore;
+use cubecl_core::ir::amd::{AMDArchitecture, AmdMatrixCore};
 use cubecl_core::ir::{ComplexKind, DeviceProperties, ElemType, FloatKind, OpaqueType};
 #[cfg(feature = "nvptx")]
 use cubecl_core::ir::{
@@ -31,9 +31,13 @@ pub enum GpuTarget {
     /// `arch` is the part's architecture.
     #[cfg(feature = "nvptx")]
     Nvptx { arch: SmArch },
-    /// `matrix` is the part's matrix core, `None` on a part without one this backend lowers.
+    /// `matrix` is the part's matrix core, `None` on a part without one this backend lowers, and
+    /// `family` the architecture family the part belongs to.
     #[cfg(feature = "amdgpu")]
-    AmdGpu { matrix: Option<AmdMatrixCore> },
+    AmdGpu {
+        matrix: Option<AmdMatrixCore>,
+        family: AMDArchitecture,
+    },
 }
 
 /// Narrows `props` to what the LLVM backend lowers for `target`: the matrix forms that target
@@ -56,8 +60,14 @@ pub fn restrict_features(props: &mut DeviceProperties, target: GpuTarget) {
             props.features.matmul.wgmma.extend(configs.iter().copied());
         }
         #[cfg(feature = "amdgpu")]
-        GpuTarget::AmdGpu { matrix } => {
+        GpuTarget::AmdGpu { matrix, family } => {
             advertise_amdgpu_matrix_forms(props, matrix);
+            // The per-unit LDS wait is RDNA 3's `s_waitcnt lgkmcnt(N)` and RDNA 4's like it. CDNA 3
+            // (gfx942) parses to its own family and needs an explicit arm once it is tested; the
+            // older families count GDS traffic in the same LGKM counter, so their counts are not
+            // the same quantity.
+            props.features.lds_count_wait =
+                matches!(family, AMDArchitecture::GFX11 | AMDArchitecture::GFX12);
             let quantized = matrix.map(crate::amdgpu::matrix::quantized_configs);
             props.features.matmul.quantized_mma = quantized.into_iter().flatten().collect();
             props.features.matmul.scaled_mma = Default::default();
@@ -289,10 +299,12 @@ mod tests {
     fn a_part_keeps_no_copy_async() {
         let mut props = advertising_every_matrix_form();
         props.features.copy_async = true;
+        let gfx = GfxArch::parse("gfx1201");
         restrict_features(
             &mut props,
             GpuTarget::AmdGpu {
-                matrix: GfxArch::parse("gfx1201").matrix_core(),
+                matrix: gfx.matrix_core(),
+                family: gfx.family(),
             },
         );
         assert!(!props.features.copy_async);
@@ -404,7 +416,13 @@ mod tests {
         let mut props = (*device_properties(32)).clone();
         props.register_type_usage(bf16, TypeUsage::all());
         props.register_atomic_type_usage(Type::atomic(bf16), AtomicUsage::all());
-        restrict_features(&mut props, GpuTarget::AmdGpu { matrix: None });
+        restrict_features(
+            &mut props,
+            GpuTarget::AmdGpu {
+                matrix: None,
+                family: AMDArchitecture::Other,
+            },
+        );
         assert!(props.features.types.elem.contains_key(&bf16));
         assert!(
             props
@@ -426,9 +444,37 @@ mod tests {
 
     fn restricted_for(arch: &str) -> DeviceProperties {
         let mut props = advertising_every_matrix_form();
-        let matrix = GfxArch::parse(arch).matrix_core();
-        restrict_features(&mut props, GpuTarget::AmdGpu { matrix });
+        let gfx = GfxArch::parse(arch);
+        restrict_features(
+            &mut props,
+            GpuTarget::AmdGpu {
+                matrix: gfx.matrix_core(),
+                family: gfx.family(),
+            },
+        );
         props
+    }
+
+    /// The per-unit LDS wait is a real `s_waitcnt` on RDNA 3 and RDNA 4 alone: CDNA 3 parses to
+    /// its own family and is left off until it is tested, and the older families count GDS in the
+    /// same counter, so the feature is false for every one of them.
+    #[test]
+    fn lds_count_wait_is_set_for_rdna3_and_rdna4_only() {
+        for (arch, expected) in [
+            ("gfx1151", true),
+            ("gfx1100", true),
+            ("gfx1201", true),
+            ("gfx1030", false),
+            ("gfx1010", false),
+            ("gfx90a", false),
+            ("gfx942", false),
+        ] {
+            assert_eq!(
+                restricted_for(arch).features.lds_count_wait,
+                expected,
+                "{arch}"
+            );
+        }
     }
 
     fn config(a: ElemType, cd: ElemType) -> MmaConfig {
