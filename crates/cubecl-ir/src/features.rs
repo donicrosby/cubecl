@@ -29,6 +29,11 @@ pub struct Features {
 
     /// Whether `copy_async` is supported
     pub copy_async: bool,
+    /// Whether the device can wait on a bounded count of its outstanding LDS stores through a
+    /// per-unit wait instruction (AMDGPU's `s_waitcnt`), rather than draining them all at a
+    /// workgroup barrier. The counter is per-SIMD, so the wait orders this unit's stores only.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub lds_count_wait: bool,
     /// Whether a [`SyncScope::Device`](crate::dialect::synchronization::SyncScope::Device)
     /// synchronization is a release and an acquire at device scope, so that one cube's writes to
     /// storage are visible to another that synchronizes after it. Without it the same

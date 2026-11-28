@@ -5,6 +5,7 @@ use pliron::derive::{format, op_interface_impl, pliron_attr};
 
 use crate::{
     CanMaterialize, EnumSet, HasSideEffects,
+    attributes::IndexAttr,
     interfaces::{
         Synchronizes,
         side_effects::{MemoryEffect, MemoryEffectsOp, MemoryScope},
@@ -168,5 +169,29 @@ impl MemoryEffectsOp for SyncAsyncProxyOp {
             MemoryEffect::MakeAvailable(scope.into()),
             MemoryEffect::MakeVisible(scope.into()),
         ]
+    }
+}
+
+/// A per-unit wait that bounds the number of this unit's outstanding LDS stores to a slack value,
+/// instead of draining them all. It does not rendezvous with another unit, so it orders only this
+/// unit's own shared-memory operations and is valid in divergent control flow. `vm_count` bounds
+/// the VM counter (global loads and stores) and `lgkm_count` bounds the LGKM counter (LDS, GDS and
+/// message operations); a count of zero is the full drain for that counter and the only value that
+/// guarantees visibility of every store the unit has issued, and a count above the number of
+/// operations actually issued is satisfied at once.
+#[cube_op(name = "sync.lds_wait")]
+#[result_ty(none)]
+#[op_traits(CanMaterialize, HasSideEffects)]
+pub struct LdsWaitOp {
+    pub vm_count: IndexAttr,
+    pub lgkm_count: IndexAttr,
+}
+
+#[op_interface_impl]
+impl MemoryEffectsOp for LdsWaitOp {
+    fn memory_effects(&self, _: &Context) -> Vec<MemoryEffect> {
+        // A consumer-side wait: it makes this unit's shared-memory writes visible to the lanes,
+        // and makes nothing available, since it publishes no write of its own.
+        vec![MemoryEffect::MakeVisible(MemoryScope::Shared.into())]
     }
 }
