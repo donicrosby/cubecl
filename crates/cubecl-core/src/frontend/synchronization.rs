@@ -1,15 +1,17 @@
 pub use crate::ir::dialect::synchronization::{MemoryOrder, SyncScope};
 use crate::{
+    self as cubecl,
     frontend::{NativeExpand, element::Atomic},
     ir::{
         Scope,
         dialect::synchronization::{
-            FenceOp, ScheduleBarrierOp, SyncAsyncProxyOp, SyncOp, SyncPlaneStorageOp,
+            FenceOp, LdsWaitOp, ScheduleBarrierOp, SyncAsyncProxyOp, SyncOp, SyncPlaneStorageOp,
         },
     },
     prelude::{CubePrimitive, Numeric},
     unexpanded,
 };
+use cubecl_macros::{cube, intrinsic};
 
 // Among all backends, the memory order guarantee of WebGPU is the weakest
 // So Cubecl's memory order cannot be stronger than that of WebGPU
@@ -83,6 +85,37 @@ pub mod sync_plane_storage {
     pub fn expand(scope: &Scope) {
         scope.register(&SyncPlaneStorageOp::new(scope.ctx_mut()));
     }
+}
+
+/// Wait until at most `vm_cnt` VM operations and at most `lgkm_cnt` LGKM operations that this unit
+/// issued before the call remain outstanding, without rendezvousing with the other units.
+///
+/// This is a per-unit memory-ordering operation, not a barrier: no unit waits for another, so it
+/// is valid in divergent control flow. `vm_cnt` bounds the VM counter (global loads and stores)
+/// and `lgkm_cnt` bounds the LGKM counter (LDS, GDS and message operations). The compiler lowers
+/// it to the target's counter-based wait, and to nothing on a target that has none.
+///
+/// It orders this unit's own operations only. The LGKM counter is per-SIMD, so the wait cannot
+/// order another plane's stores: a stage boundary that hands data between planes still needs a
+/// rendezvous for visibility. The wait bounds the drains around that rendezvous, it does not
+/// replace it.
+///
+/// # Safety
+/// The counts are slack bounds, not completion counts: the wait is satisfied once the outstanding
+/// count of that class has dropped to the bound. `0` is the full drain and the only value that
+/// guarantees visibility of every store this unit has issued; a non-zero bound leaves up to that
+/// many operations outstanding, so visibility of all stores is not guaranteed. Setting a bound
+/// higher than the number of operations actually issued is legal — the wait is satisfied at once —
+/// and over-counting cannot deadlock.
+#[cube]
+pub fn sync_lds_wait(#[comptime] vm_cnt: u32, #[comptime] lgkm_cnt: u32) {
+    intrinsic!(|scope| {
+        scope.register(&LdsWaitOp::new(
+            scope.ctx_mut(),
+            vm_cnt as usize,
+            lgkm_cnt as usize,
+        ));
+    })
 }
 
 /// [`sync_cube`] over storage memory (input args) rather than shared memory, and the one
