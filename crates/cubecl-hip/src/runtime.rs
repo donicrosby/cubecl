@@ -212,7 +212,13 @@ impl DeviceService for HipServer {
         let backend = HipBackend::default();
         if backend == HipBackend::Llvm {
             let matrix = gfx.matrix_core();
-            restrict_features(&mut device_props, GpuTarget::AmdGpu { matrix });
+            restrict_features(
+                &mut device_props,
+                GpuTarget::AmdGpu {
+                    matrix,
+                    family: arch,
+                },
+            );
         }
 
         let comp_opts = HipCompilationOptions {
