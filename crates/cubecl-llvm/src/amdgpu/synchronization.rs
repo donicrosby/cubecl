@@ -27,11 +27,19 @@ pub fn lower_sync_plane(scope: &Scope) {
     barrier(scope, WAVE_BARRIER);
 }
 
-/// Cube synchronization requires memory ordering and a workgroup barrier.
+/// Cube synchronization requires a workgroup barrier and the release ordering
+/// the barrier does not itself carry.
+///
+/// The lowerer used to bracket the barrier with a release *and* an acquire
+/// fence. On AMDGPU the acquire half lowers to `buffer_gl0_inv`, discarding L1
+/// on every cube barrier; a kernel that stages operands through LDS never
+/// rereads them through L1, so the invalidate only throws that traffic away.
+/// The release half (`s_waitcnt` draining the outstanding LDS work) plus the
+/// `s_barrier` already give the ordering the staged reads need, so only the
+/// release fence is kept.
 pub fn lower_sync_cube(scope: &Scope) {
     fence(scope, "workgroup", AtomicOrderingAttr::Release);
     barrier(scope, S_BARRIER);
-    fence(scope, "workgroup", AtomicOrderingAttr::Acquire);
 }
 
 /// A workgroup barrier fenced at the agent's scope on both sides: the fence ahead of it publishes
