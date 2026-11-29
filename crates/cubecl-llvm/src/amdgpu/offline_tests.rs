@@ -6,6 +6,7 @@ use crate::shared::offline_kernels::{
     cube_meeting_kernel, e4m3_decode_kernel, e4m3_encode_kernel, fence_poll_kernel,
     fence_send_kernel, fragment_registers_kernel, keep_largest_kernel, lds_wait_kernel,
     manual_product_kernel, narrow_input_scale_kernel, nested_calls_with_source_kernel,
+    one_plane_cube_sync_kernel,
     peer_tally_kernel, pick_held_kernel, plane_moves_kernel, register_lines_kernel, relay_kernel,
     scale_held_kernel, scale_kernel, tally_kernel, tile_product_in_plane, tile_product_kernel,
     transposed_stage_product_kernel,
@@ -672,6 +673,71 @@ fn a_cube_barrier_waits_for_shared_memory_alone() {
             "{global} at a barrier on shared memory:\n{asm}"
         );
     }
+}
+
+#[test]
+fn a_cube_that_fits_in_one_wavefront_uses_plane_synchronization() {
+    let module = module_of(one_plane_cube_sync_kernel(), &GfxArch::parse("gfx1151"));
+    let asm = compile_to_object(&module.ir, &GfxArch::parse("gfx1151"), Assembly::Keep)
+        .unwrap()
+        .1
+        .unwrap();
+    keep_asm(&asm, "one_plane_cube_sync_gfx1151");
+    assert!(
+        module.ir.contains("syncscope(\"wavefront\")"),
+        "the shared fence is wavefront-scoped:\n{}",
+        module.ir
+    );
+    assert!(
+        module.ir.contains("llvm.amdgcn.wave.barrier"),
+        "the plane barrier is retained:\n{}",
+        module.ir
+    );
+    assert!(
+        !module.ir.contains("llvm.amdgcn.s.barrier"),
+        "no workgroup barrier remains:\n{}",
+        module.ir
+    );
+    assert!(
+        !asm.contains("s_barrier"),
+        "no workgroup barrier is emitted:\n{asm}"
+    );
+    assert!(
+        !asm.contains("vmcnt(0)"),
+        "the plane form does not drain VM:\n{asm}"
+    );
+    assert!(
+        asm.contains("s_waitcnt lgkmcnt(0)"),
+        "shared-memory ordering remains:\n{asm}"
+    );
+}
+
+#[test]
+fn a_multi_plane_cube_keeps_workgroup_synchronization() {
+    let module = module_of(cube_meeting_kernel(), &GfxArch::parse("gfx1151"));
+    let asm = compile_to_object(&module.ir, &GfxArch::parse("gfx1151"), Assembly::Keep)
+        .unwrap()
+        .1
+        .unwrap();
+    keep_asm(&asm, "multi_plane_cube_sync_gfx1151");
+    assert!(
+        module.ir.contains("syncscope(\"workgroup\")"),
+        "the shared fence remains workgroup-scoped:\n{}",
+        module.ir
+    );
+    assert!(
+        module.ir.contains("llvm.amdgcn.s.barrier"),
+        "the workgroup barrier is retained:\n{}",
+        module.ir
+    );
+    assert!(
+        asm.contains("s_barrier"),
+        "the workgroup barrier is emitted:\n{asm}"
+    );
+    assert!(
+        asm.contains("vmcnt(0)"),
+        "the cube form retains its drain:\n{asm}"
+    );
 }
 
 #[test]

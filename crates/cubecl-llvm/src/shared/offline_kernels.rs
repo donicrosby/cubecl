@@ -539,6 +539,30 @@ fn cube_meeting(stored: &mut [u32], read: &[u32], out: &mut [u32]) {
     out[unit] = handed[63 - unit] + read[unit];
 }
 
+/// A one-wavefront cube uses its wavefront synchronization primitive.
+#[cube(launch)]
+fn one_plane_cube_sync(out: &mut [u32]) {
+    let mut shared = Shared::<[u32]>::new_slice(32usize);
+    let unit = UNIT_POS as usize;
+    shared[unit] = UNIT_POS;
+    sync_cube();
+    out[unit] = shared[31 - unit];
+}
+
+pub(crate) fn one_plane_cube_sync_kernel() -> impl CubeKernel {
+    let settings = KernelSettings::new(
+        *CubeDim::new_1d(32),
+        ExecutionMode::Unchecked,
+        AddressType::U32,
+    );
+    one_plane_cube_sync::OnePlaneCubeSync::new(
+        settings,
+        device_properties(32),
+        Arc::new(TargetProperties::default()),
+        BufferCompilationArg { inplace: None },
+    )
+}
+
 pub(crate) fn cube_meeting_kernel() -> impl CubeKernel {
     // Two planes, or the barrier is a plane's own.
     let settings = KernelSettings::new(

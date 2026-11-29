@@ -1,6 +1,7 @@
 //! Target-specific synchronization.
 
 use crate::prelude::*;
+use crate::shared::plane::CtxPlaneDim;
 use cubecl_core::ir::dialect::synchronization::{
     FenceOp, LdsWaitOp, MemoryOrder, ScheduleBarrierOp, SyncAsyncProxyOp, SyncOp,
     SyncPlaneStorageOp, SyncScope,
@@ -39,7 +40,18 @@ impl LowerOp for SyncOp {
             SyncScope::Cube => match target {
                 LlvmTarget::Cpu => crate::cpu::synchronization::lower_sync_cube(scope, op),
                 #[cfg(feature = "amdgpu")]
-                LlvmTarget::AmdGpu => crate::amdgpu::synchronization::lower_sync_cube(scope),
+                LlvmTarget::AmdGpu => {
+                    let func = enclosing_func(ctx, op);
+                    let cube_dim = func
+                        .get_entrypoint_abi(ctx)
+                        .expect("sync_cube must be lowered inside an entry point")
+                        .cube_dim;
+                    if cube_dim.num_elems() <= ctx.plane_dim() {
+                        crate::amdgpu::synchronization::lower_sync_plane(scope)
+                    } else {
+                        crate::amdgpu::synchronization::lower_sync_cube(scope)
+                    }
+                }
                 #[cfg(feature = "nvptx")]
                 LlvmTarget::Nvptx => crate::nvptx::synchronization::lower_sync_cube(scope),
             },
@@ -62,6 +74,19 @@ impl LowerOp for SyncOp {
             },
         }
         vec![]
+    }
+}
+
+fn enclosing_func(ctx: &Context, op: Ptr<Operation>) -> FuncOp {
+    let mut current = op;
+    loop {
+        current = current
+            .deref(ctx)
+            .get_parent_op(ctx)
+            .expect("sync_cube must be nested in a function");
+        if let Some(func) = current.as_op::<FuncOp>(ctx) {
+            return func;
+        }
     }
 }
 
