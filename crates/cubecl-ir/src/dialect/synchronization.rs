@@ -172,13 +172,13 @@ impl MemoryEffectsOp for SyncAsyncProxyOp {
     }
 }
 
-/// A per-unit wait that bounds the number of this unit's outstanding LDS stores to a slack value,
-/// instead of draining them all. It does not rendezvous with another unit, so it orders only this
-/// unit's own shared-memory operations and is valid in divergent control flow. `vm_count` bounds
-/// the VM counter (global loads and stores) and `lgkm_count` bounds the LGKM counter (LDS, GDS and
-/// message operations); a count of zero is the full drain for that counter and the only value that
-/// guarantees visibility of every store the unit has issued, and a count above the number of
-/// operations actually issued is satisfied at once.
+/// A per-unit wait that bounds this unit's outstanding VM and LGKM operations to their respective
+/// slack values, instead of draining them all. It does not rendezvous with another unit, so it
+/// orders only this unit's own shared-memory operations and is valid in divergent control flow.
+/// `vm_count` bounds the VM counter (global loads and stores) and `lgkm_count` bounds the LGKM
+/// counter (LDS, GDS and message operations). A zero bound drains that counter; `lgkm_count = 0` is
+/// the only value that guarantees visibility of every shared-memory store this unit has issued.
+/// A bound above the number of operations actually issued is satisfied at once.
 #[cube_op(name = "sync.lds_wait")]
 #[result_ty(none)]
 #[op_traits(CanMaterialize, HasSideEffects)]
