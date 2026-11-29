@@ -45,6 +45,7 @@ pub enum GpuTarget {
 /// backend lowers, which the C++ backend that built `props` never advertised: Hopper's
 /// plane group MMA.
 pub fn restrict_features(props: &mut DeviceProperties, target: GpuTarget) {
+    props.features.lds_count_wait = false;
     props.features.matmul.wgmma.clear();
     // The quantized MMA lowers through AMDGPU's plain one alone, so only that target offers it.
     props.features.matmul.quantized_mma.clear();
@@ -670,6 +671,20 @@ mod nvptx_tma_tests {
         assert!(!props.features.copy_async);
     }
 
+    /// If it is not AMDGPU, no lowering for this feature ran.
+    #[test]
+    fn a_non_amdgpu_feature_restriction_keeps_lds_wait_off() {
+        let mut props = (*device_properties(32)).clone();
+        props.features.lds_count_wait = true;
+        restrict_features(
+            &mut props,
+            GpuTarget::Nvptx {
+                arch: SmArch::new(90, true),
+            },
+        );
+        assert!(!props.features.lds_count_wait);
+    }
+
     /// Hopper alone gets plane group MMA.
     #[test]
     fn only_hopper_gets_plane_group_mma() {
@@ -688,6 +703,7 @@ mod nvptx_tma_tests {
         let props = restricted(&[]);
         assert!(props.features.tma.is_empty());
         assert!(!props.features.types.opaque.contains(&OpaqueType::Barrier));
+        assert!(!props.features.lds_count_wait);
     }
 
     /// A Blackwell part advertising the fp6 formats, as the C++ backend's properties do, keeps

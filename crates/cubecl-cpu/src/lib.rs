@@ -21,6 +21,12 @@ mod tests {
     cubecl_std::testgen_quantized_view!(f32);
     cubecl_core::testgen_complex_validation!();
 
+    #[test]
+    fn cpu_does_not_advertise_lds_count_wait() {
+        let client = TestRuntime::client(&Default::default());
+        assert!(!client.properties().features.lds_count_wait);
+    }
+
     /// Lazy CPU snapshots remain zero-copy without permitting writes to their shared source.
     #[test]
     fn lazy_reads_hold_zero_copy_storage() {

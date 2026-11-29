@@ -98,15 +98,12 @@ pub fn lower_sync_system(scope: &Scope) {
     fence_at(scope, SyncScopeAttr::System, AtomicOrderingAttr::AcqRel);
 }
 
-/// The gfx11 `S_WAITCNT` immediate, packed as the encoder reads it: `expcnt[2:0]` at shift 0,
-/// `lgkmcnt[9:4]` at shift 4, `vmcnt[15:10]` at shift 10. Each counter is six bits and clamps at
-/// its maximum, which is the whole of the class. `vscnt` is a separate instruction on gfx11 and
-/// has no field here.
+/// A counter beyond the field's capacity saturates at the maximum, the legal no-op bound.
 fn encode_waitcnt(vm_cnt: u32, lgkm_cnt: u32) -> i32 {
     let expcnt = 0u32;
-    let lgkmcnt = lgkm_cnt & 0x3f;
-    let vmcnt = vm_cnt & 0x3f;
-    (expcnt | (lgkmcnt << 4) | (vmcnt << 10)) as i32
+    let lgkmcnt = lgkm_cnt.min(0x3f) as i32;
+    let vmcnt = vm_cnt.min(0x3f) as i32;
+    (expcnt | ((lgkmcnt as u32) << 4) | ((vmcnt as u32) << 10)) as i32
 }
 
 /// A per-unit wait that bounds this unit's outstanding VM and LGKM operation counts to the given

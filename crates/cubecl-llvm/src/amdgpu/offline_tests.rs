@@ -674,21 +674,66 @@ fn a_cube_barrier_waits_for_shared_memory_alone() {
     }
 }
 
-/// The LDS wait lowers to `s_waitcnt` with its slack counts in the gfx11 immediate fields: the
-/// disassembler decodes back the `vmcnt` and `lgkmcnt` the kernel asked for, a non-zero count
-/// included, so the encoded immediate carries the requested slack rather than being dropped or
-/// clamped to a full drain.
 #[test]
-fn an_lds_wait_encodes_its_slack_counts() {
-    for (vm, lgkm) in [(0u32, 0u32), (0, 1), (2, 3), (5, 7)] {
+fn lds_wait_encodes_its_slack_counts() {
+    for (vm, lgkm) in [(0u32, 0u32), (0, 1), (2, 3), (5, 7), (67, 72)] {
         let asm = asm_of(lds_wait_kernel(vm, lgkm), "gfx1151");
         keep_asm(&asm, &format!("lds_wait_vm{vm}_lgkm{lgkm}"));
-        assert!(
-            asm.contains(&format!("vmcnt({vm})")),
+        let vm_encoded = vm.min(0x3f);
+        let lgkm_encoded = lgkm.min(0x3f);
+        let sync_file = asm
+            .lines()
+            .find_map(|line| {
+                let line = line.trim_start();
+                if line.starts_with(".file")
+                    && line.contains("cubecl-core/src/frontend/synchronization.rs")
+                {
+                    line.split_whitespace().nth(1)?.parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| {
+                panic!("missing sync_lds_wait source file for vm {vm}, lgkm {lgkm}:\n{asm}")
+            });
+        let call_site = asm
+            .lines()
+            .position(|line| {
+                let line = line.trim_start();
+                line.starts_with(".loc")
+                    && line
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|number| number.parse::<usize>().ok())
+                        == Some(sync_file)
+            })
+            .unwrap_or_else(|| {
+                panic!("missing sync_lds_wait source location for vm {vm}, lgkm {lgkm}:\n{asm}")
+            });
+        let lds_wait = asm
+            .lines()
+            .skip(call_site + 1)
+            .find(|line| line.trim_start().starts_with("s_waitcnt "))
+            .unwrap_or_else(|| panic!("missing packed wait for vm {vm}, lgkm {lgkm}:\n{asm}"));
+        let encoded_count = |field: &str| {
+            lds_wait
+                .split_whitespace()
+                .find_map(|part| {
+                    part.strip_prefix(field)
+                        .and_then(|value| value.strip_prefix('('))
+                        .and_then(|value| value.strip_suffix(')'))
+                        .and_then(|value| value.parse::<u32>().ok())
+                })
+                .unwrap_or(0x3f)
+        };
+        assert_eq!(
+            encoded_count("vmcnt"),
+            vm_encoded,
             "vm {vm}, lgkm {lgkm}:\n{asm}"
         );
-        assert!(
-            asm.contains(&format!("lgkmcnt({lgkm})")),
+        assert_eq!(
+            encoded_count("lgkmcnt"),
+            lgkm_encoded,
             "vm {vm}, lgkm {lgkm}:\n{asm}"
         );
     }

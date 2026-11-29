@@ -308,25 +308,40 @@ pub fn test_sync_cube_shared<R: Runtime>(client: Client) {
     assert_eq!(&actual[0..max_cube_count as usize], expected);
 }
 
-/// Each unit stores its slot in shared memory, meets the cube, waits on its own outstanding LDS
-/// stores bounded by `lgkm_cnt`, then reads the slot of the unit mirrored across the cube — a slot
-/// in another plane when the cube holds more than one, so the read crosses planes. The rendezvous
-/// carries the cross-plane visibility (the wait's counter is per-SIMD, so it orders only this
-/// unit's own stores); the wait bounds how many of them may still be in flight. `0` is the full
-/// drain and a bound above the number of stores issued is a no-op.
+/// Each unit writes four words to shared memory, waits on its own outstanding LDS stores, then
+/// reads the stores the slack bound guarantees complete. A cube rendezvous then publishes each
+/// unit's final word to the mirrored unit, including one in another plane when available.
 #[cube(launch)]
 fn kernel_test_sync_lds_wait(out: &mut [u32], #[comptime] units: usize, #[comptime] lgkm_cnt: u32) {
-    let mut slots = Shared::<[u32]>::new_slice(units);
+    let mut slots = Shared::<[u32]>::new_slice(4 * units);
     let unit = UNIT_POS as usize;
-    slots[unit] = unit as u32 + 1;
+    for index in 0..4 {
+        slots[index * units + unit] = (unit * 100 + index + 1) as u32;
+    }
+    sync_lds_wait(0u32, lgkm_cnt);
+    if comptime![lgkm_cnt == 0u32] {
+        out[unit * 4] = slots[unit];
+        out[unit * 4 + 1] = slots[units + unit];
+        out[unit * 4 + 2] = slots[2 * units + unit];
+        out[unit * 4 + 3] = slots[3 * units + unit];
+    } else if comptime![lgkm_cnt == 1u32] {
+        out[unit * 4] = slots[unit];
+        out[unit * 4 + 1] = slots[units + unit];
+        out[unit * 4 + 2] = slots[2 * units + unit];
+    } else if comptime![lgkm_cnt == 2u32] {
+        out[unit * 4] = slots[unit];
+        out[unit * 4 + 1] = slots[units + unit];
+    } else if comptime![lgkm_cnt == 3u32] {
+        out[unit * 4] = slots[unit];
+    }
     sync_cube();
     sync_lds_wait(0u32, lgkm_cnt);
-    out[unit] = slots[units - 1 - unit];
+    out[4 * units + unit] = slots[4 * units - 1 - unit];
 }
 
-/// [`sync_lds_wait`] runs on a device that advertises `lds_count_wait`, does not hang, and its
-/// slack bound does not change what the cube rendezvous makes visible: the full drain and an
-/// over-counted no-op read the same, correct value.
+/// [`sync_lds_wait`] runs on a device that advertises `lds_count_wait`, does not hang, and makes
+/// the stores below its slack bound visible to this unit. The full drain, partial drains and an
+/// over-counted no-op are checked separately; the cube rendezvous publishes across planes.
 pub fn test_sync_lds_wait<R: Runtime>(client: Client) {
     if !client.properties().features.lds_count_wait {
         std::println!("lds_count_wait not supported - skipped");
@@ -334,24 +349,38 @@ pub fn test_sync_lds_wait<R: Runtime>(client: Client) {
     }
 
     let units = core::cmp::min(64, client.properties().hardware.max_units_per_cube) as usize;
-    for lgkm_cnt in [0u32, 1, 3] {
-        let handle = client.empty(units * core::mem::size_of::<u32>());
+    for lgkm_cnt in [0u32, 1, 2, 3, 64] {
+        let handle = client.create_from_slice(u32::as_bytes(&vec![0u32; 5 * units]));
 
         kernel_test_sync_lds_wait::launch(
             &client,
             CubeCount::Static(1, 1, 1),
             CubeDim::new_1d(units as u32),
-            unsafe { BufferArg::from_raw_parts(handle.clone(), units) },
+            unsafe { BufferArg::from_raw_parts(handle.clone(), 5 * units) },
             units,
             lgkm_cnt,
         );
 
         let bytes = client.read_one_unchecked(handle);
         let actual = u32::from_bytes(&bytes);
+        let completed = 4 - core::cmp::min(lgkm_cnt as usize, 4);
+        for unit in 0..units {
+            for index in 0..completed {
+                assert_eq!(
+                    actual[unit * 4 + index],
+                    (unit * 100 + index + 1) as u32,
+                    "unit {unit}, store {index}, lgkm_cnt {lgkm_cnt}"
+                );
+            }
+        }
         let expected: Vec<u32> = (0..units)
-            .map(|unit| (units - 1 - unit) as u32 + 1)
+            .map(|unit| ((units - 1 - unit) * 100 + 4) as u32)
             .collect();
-        assert_eq!(actual, expected, "lgkm_cnt {lgkm_cnt}");
+        assert_eq!(
+            &actual[4 * units..5 * units],
+            expected,
+            "cross-plane publication with lgkm_cnt {lgkm_cnt}"
+        );
     }
 }
 
@@ -908,6 +937,7 @@ macro_rules! testgen_sync_plane {
             let client = TestRuntime::client(&Default::default());
             cubecl_core::runtime_tests::synchronization::test_sync_lds_wait::<TestRuntime>(client);
         }
+
     };
 }
 
