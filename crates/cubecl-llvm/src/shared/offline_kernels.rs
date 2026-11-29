@@ -539,13 +539,18 @@ fn cube_meeting(stored: &mut [u32], read: &[u32], out: &mut [u32]) {
     out[unit] = handed[63 - unit] + read[unit];
 }
 
+#[cube]
+fn one_plane_cube_sync_helper() {
+    sync_cube();
+}
+
 /// A one-wavefront cube uses its wavefront synchronization primitive.
 #[cube(launch)]
 fn one_plane_cube_sync(out: &mut [u32]) {
     let mut shared = Shared::<[u32]>::new_slice(32usize);
     let unit = UNIT_POS as usize;
     shared[unit] = UNIT_POS;
-    sync_cube();
+    one_plane_cube_sync_helper();
     out[unit] = shared[31 - unit];
 }
 
