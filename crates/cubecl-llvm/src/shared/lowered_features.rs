@@ -439,7 +439,13 @@ mod tests {
     #[test]
     fn amdgpu_offers_narrow_bindings() {
         let mut props = (*device_properties(32)).clone();
-        restrict_features(&mut props, GpuTarget::AmdGpu { matrix: None });
+        restrict_features(
+            &mut props,
+            GpuTarget::AmdGpu {
+                matrix: None,
+                family: AMDArchitecture::Other,
+            },
+        );
         assert!(props.features.narrow_bindings);
     }
 
